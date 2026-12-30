@@ -1,38 +1,39 @@
 # Security Policy
 
-## What Pebble is (and isn't)
+## What Pebble Android is (and isn't)
 
-Pebble is a fully offline, local, singleplayer macOS game:
+**Pebble Android** (`su60pi/pebble-android`) is an Android port of **[Pebble](https://github.com/thebriangao/pebble)**, originally created by **Brian Gao** (`@thebriangao`). It runs the Swift `PebbleCore` engine inside an Android OpenGL ES 3.0 shell (`minSdk = 26`, Android 8.0+).
 
-- **Zero network access.** The app makes no network connections of any kind — no telemetry, no analytics, no update checks, no multiplayer. The only thing that touches the network is the `pebble update` shell command, which is just `git pull` on your own checkout.
-- **No accounts, no credentials, no personal data.** Pebble stores worlds, settings, and keybinds under `~/Library/Application Support/Pebble/`.
-- **No elevated privileges.** It's an ad-hoc-signed app running in a normal user session.
-
-That makes the realistic threat model: **malicious files that you load into the game.**
+- **No accounts, no cloud servers, no telemetry.** There are no analytics, no ads, no update checks, and no user credentials stored.
+- **Optional local LAN multiplayer only.** The app requests `INTERNET` and `ACCESS_WIFI_STATE` solely for optional offline Wi-Fi/hotspot **UDP multiplayer on port `19132`**. When you are not hosting or joining a LAN game, the app makes no network connections.
+- **App-internal storage.** Saved worlds, chunks, player data, and settings are stored inside the app's private Android `filesDir` directory (no external storage permissions requested).
 
 ## Attack surface
 
-If you're auditing Pebble, these are the interesting places — all of them parse untrusted input:
+If you're auditing Pebble Android, these are the main surfaces that handle untrusted or external input:
 
 | Surface | Where | Notes |
 |---|---|---|
-| Texture zip (bundled Faithful) | `Sources/Pebble/ResourcePacks.swift` | custom zip central-directory parser + raw-deflate via Apple's Compression framework; PNG decode via CoreGraphics. Only the bundled archive is read, but the parser still treats it as untrusted input |
-| Save database | `Sources/PebbleCore/Game/Saves.swift` | SQLite blobs in a `VCK1` container with a JSON tail; decode paths bounds-check lengths and clamp out-of-range block/item ids rather than trusting them |
-| Settings/keybinds | `Sources/PebbleCore/Game/Settings.swift` | plain JSON via `Codable` |
+| LAN UDP multiplayer | `android_app/app/src/main/java/com/pebble/android/LanMultiplayer.kt` | Unencrypted, unauthenticated UDP on port `19132` (`JOIN`, `WELCOME`, `P`, `B` messages). Parses player state, world seed/position handshake, and block edits. **Only use on trusted local Wi-Fi networks or hotspots.** |
+| Native JNI / C-ABI bridge | `Sources/PebbleAndroid/Bridge.swift`, `android_app/app/src/main/cpp/pebble_gl.cpp` | Passes world meshes, icons, mob models, crafting grids, and chat/cheat commands between Kotlin, C++, and Swift `PebbleCore`. |
+| Save files & chunks | `Sources/PebbleCore/Game/Saves.swift` | On Android, uses a disk-backed `#else` fallback storing JSON metadata and binary chunk files under `filesDir`. |
+| Settings & preferences | `Sources/PebbleCore/Game/Settings.swift`, `MainActivity.kt` | Plain JSON via `Codable` and Android `SharedPreferences` (`pebble_prefs`). |
+| Chat / cheat commands | `Sources/PebbleAndroid/Bridge.swift` (`pb_run_command`) | Parses in-game `/give`, `/tp`, `/locate`, `/dim`, `/summon`, `/time`, `/weather`, `/gamemode`, `/heal`, etc. |
 
-Hardening that already exists: chunk-blob decoding validates section lengths and clamps corrupted block ids to air; player-data loading repairs array sizes and drops out-of-range item ids; SQLite errors are surfaced and failed writes retried rather than ignored; the zip reader never writes outside its own buffers (it extracts to memory, not to disk paths from the archive).
+### Known limitations
+- **LAN multiplayer is unauthenticated and unencrypted.** Anyone on the same Wi-Fi network can send spoofed position or block-edit packets to port `19132` while hosting/joining is active.
+- Debug builds are currently distributed for testing rather than Play Store release-signed builds.
 
 ## Reporting a vulnerability
 
-If you find a way for a crafted save file or texture archive to do anything beyond crashing the game (memory corruption, code execution, file writes outside the support directory), please report it privately:
+- **Android port issues (`android_app/`, `Sources/PebbleAndroid/`, LAN multiplayer):**
+  - Open a private security advisory on **[su60pi/pebble-android](https://github.com/su60pi/pebble-android/security/advisories)** (or a regular [GitHub issue](https://github.com/su60pi/pebble-android/issues) for plain crashes/bugs).
+  - Include: Android version, device model/SoC, steps to reproduce, and any relevant logcat output.
+- **Upstream `PebbleCore` or macOS engine issues:**
+  - Please report directly to the original upstream repository **[thebriangao/pebble](https://github.com/thebriangao/pebble)** (`briangaoo2@gmail.com` with subject `[pebble security]`).
 
-- **Email:** briangaoo2@gmail.com — subject line starting with `[pebble security]`
-- Include: macOS version, a minimal reproducing file if possible, and what you observed.
-
-Plain crashes / hangs from malformed files are ordinary bugs — file those as [regular GitHub issues](https://github.com/thebriangao/pebble/issues) with the offending file attached (the README lists what else to include). This is a beta; reports of every kind are incredibly welcome.
-
-You can expect an acknowledgment within a few days. There's no bug bounty; you'll get credit in the changelog and my genuine thanks.
+There is no bug bounty; reporters will be credited in release notes.
 
 ## Supported versions
 
-Only the latest release is supported. There's no backporting; the fix ships in the next version.
+Only the latest release (`v1.2.0`+) is supported. Fixes ship in the next release.
