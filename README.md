@@ -15,6 +15,8 @@
 
 ---
 
+> **Android Port (`su60pi/pebble-android`)** — This repository is an Android port of **[Pebble](https://github.com/thebriangao/pebble)**, originally created by **Brian Gao** ([@thebriangao](https://github.com/thebriangao)). It runs the original Swift `PebbleCore` engine on Android (`minSdk = 26`, OpenGL ES 3.0, LAN multiplayer, touch & keyboard controls, categorized item browser, 3D held/dropped blocks, and bed sleeping). Licensed under the **MIT License** — see [LICENSE](LICENSE).
+
 **Pebble** is the open-source alternative to Minecraft: Java Edition — a native macOS voxel survival game with the full overworld/nether/end progression: worldgen, mobs, redstone, crafting, enchanting, brewing, villages, raids, and boss fights — implemented in **~45,000 lines of Swift** with **zero external dependencies**. No game engine, no .xcodeproj. The renderer is hand-written Metal, the audio engine synthesizes every sound from oscillators at runtime, and the game looks the way it does thanks to [Faithful 32x](https://faithfulpack.net) as its built-in texture set.
 
 Pebble is an original fan re-creation inspired by Minecraft: Java Edition 1.20. It is **not affiliated with, endorsed by, or connected to Mojang Studios or Microsoft** in any way, and contains no Mojang code or assets. Full statement in [Disclaimer](#disclaimer) below.
