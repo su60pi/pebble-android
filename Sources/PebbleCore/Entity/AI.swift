@@ -894,9 +894,9 @@ public class RandomSwimGoal: StrollGoal {
             m.data.swimTarget = nil
             return
         }
-        m.vx += dx / d * 0.02
-        m.vy += dy / d * 0.02
-        m.vz += dz / d * 0.02
+        m.vx += dx / d * 0.035
+        m.vy += dy / d * 0.035
+        m.vz += dz / d * 0.035
         // near-vertical targets have degenerate horizontal headings — turning
         // toward atan2 noise made fish/squid spin in place
         if dx * dx + dz * dz > 0.01 {

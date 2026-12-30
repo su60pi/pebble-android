@@ -10,7 +10,9 @@
 // regenerate terrain from seed and re-attach saved entities.
 
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#endif
 
 public struct DimState: Codable {
     public var time: Int
@@ -109,6 +111,7 @@ private func sanitizeJSON(_ v: Any) -> Any {
     return v
 }
 
+#if canImport(SQLite3)
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class SaveDB {
@@ -441,3 +444,192 @@ public final class SaveDB {
         fflush(stdout)
     }
 }
+#else
+public final class SaveDB {
+    private let lock = NSLock()
+    private var chunkCache: [String: ChunkRecord] = [:]
+
+    private func dir(_ sub: String) -> URL {
+        let u = vcSupportDir().appendingPathComponent(sub, isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    private func chunkFile(_ worldId: String, _ dim: Int, _ cx: Int, _ cz: Int) -> URL {
+        dir("chunks/\(worldId)").appendingPathComponent("\(dim)_\(cx)_\(cz).bin")
+    }
+
+    public init() {}
+
+    public func listWorlds() -> [WorldRecord] {
+        let d = dir("worlds")
+        let files = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []
+        var out: [WorldRecord] = []
+        for f in files where f.pathExtension == "json" {
+            if let data = try? Data(contentsOf: f),
+               let rec = try? JSONDecoder().decode(WorldRecord.self, from: data) {
+                out.append(rec)
+            }
+        }
+        return out.sorted { $0.lastPlayed > $1.lastPlayed }
+    }
+
+    public func getWorld(_ id: String) -> WorldRecord? {
+        let f = dir("worlds").appendingPathComponent("\(id).json")
+        guard let data = try? Data(contentsOf: f) else { return nil }
+        return try? JSONDecoder().decode(WorldRecord.self, from: data)
+    }
+
+    public func putWorld(_ rec: WorldRecord) {
+        let f = dir("worlds").appendingPathComponent("\(rec.id).json")
+        if let data = try? JSONEncoder().encode(rec) {
+            try? data.write(to: f, options: .atomic)
+        }
+    }
+
+    public func deleteWorld(_ id: String) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: dir("worlds").appendingPathComponent("\(id).json"))
+        try? fm.removeItem(at: dir("players").appendingPathComponent("\(id).json"))
+        try? fm.removeItem(at: dir("adv").appendingPathComponent("\(id).json"))
+        try? fm.removeItem(at: dir("chunks/\(id)"))
+        lock.lock()
+        chunkCache = chunkCache.filter { $0.value.worldId != id }
+        lock.unlock()
+    }
+
+    public func chunkKey(_ worldId: String, _ dim: Int, _ cx: Int, _ cz: Int) -> String {
+        "\(worldId):\(dim):\(cx),\(cz)"
+    }
+
+    public func getChunkKeys(_ worldId: String) -> Set<String> {
+        var keys = Set<String>()
+        let d = dir("chunks/\(worldId)")
+        let files = (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []
+        for f in files where f.pathExtension == "bin" {
+            let parts = f.deletingPathExtension().lastPathComponent.split(separator: "_")
+            if parts.count == 3, let dim = Int(parts[0]), let cx = Int(parts[1]), let cz = Int(parts[2]) {
+                keys.insert(chunkKey(worldId, dim, cx, cz))
+            }
+        }
+        return keys
+    }
+
+    public func getChunk(_ worldId: String, _ dim: Int, _ cx: Int, _ cz: Int) -> ChunkRecord? {
+        let k = chunkKey(worldId, dim, cx, cz)
+        lock.lock()
+        if let cached = chunkCache[k] { lock.unlock(); return cached }
+        lock.unlock()
+
+        let f = chunkFile(worldId, dim, cx, cz)
+        guard let data = try? Data(contentsOf: f), data.count >= 12 else { return nil }
+        return data.withUnsafeBytes { raw -> ChunkRecord? in
+            let p = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            func readU32(_ off: Int) -> Int {
+                Int(UInt32(p[off]) | (UInt32(p[off+1]) << 8) | (UInt32(p[off+2]) << 16) | (UInt32(p[off+3]) << 24))
+            }
+            let blockCount = readU32(0)
+            let biomeCount = readU32(4)
+            let jsonLen = readU32(8)
+            var off = 12
+            if off + blockCount * 2 + biomeCount + jsonLen > data.count { return nil }
+            var blocks: [UInt16]? = nil
+            if blockCount > 0 {
+                var arr = [UInt16](repeating: 0, count: blockCount)
+                for i in 0..<blockCount {
+                    arr[i] = UInt16(p[off + i*2]) | (UInt16(p[off + i*2 + 1]) << 8)
+                }
+                blocks = arr
+                off += blockCount * 2
+            }
+            var biomes: [UInt8]? = nil
+            if biomeCount > 0 {
+                biomes = Array(data[off..<(off + biomeCount)])
+                off += biomeCount
+            }
+            var bes: [BlockEntityData]? = nil
+            var ents: [[String: Any]] = []
+            if jsonLen > 0 {
+                let jd = data[off..<(off + jsonLen)]
+                if let obj = (try? JSONSerialization.jsonObject(with: jd)) as? [String: Any] {
+                    if let beArr = obj["be"] {
+                        if let bed = try? JSONSerialization.data(withJSONObject: beArr) {
+                            bes = try? JSONDecoder().decode([BlockEntityData].self, from: bed)
+                        }
+                    }
+                    if let eArr = obj["ent"] as? [[String: Any]] {
+                        ents = eArr
+                    }
+                }
+            }
+            return ChunkRecord(key: k, worldId: worldId, dim: dim, cx: cx, cz: cz, blocks: blocks, biomes: biomes, blockEntities: bes, entities: ents)
+        }
+    }
+
+    public func putChunks(_ records: [ChunkRecord]) -> Bool {
+        for r in records {
+            var out = Data()
+            let bCount = r.blocks?.count ?? 0
+            let biCount = r.biomes?.count ?? 0
+            var tailObj: [String: Any] = ["ent": sanitizeJSON(r.entities)]
+            if let bes = r.blockEntities, let bed = try? JSONEncoder().encode(bes),
+               let beObj = try? JSONSerialization.jsonObject(with: bed) {
+                tailObj["be"] = beObj
+            }
+            let jsonData = (try? JSONSerialization.data(withJSONObject: tailObj)) ?? Data()
+            func appendU32(_ v: Int) {
+                let u = UInt32(max(0, v))
+                out.append(UInt8(u & 0xFF))
+                out.append(UInt8((u >> 8) & 0xFF))
+                out.append(UInt8((u >> 16) & 0xFF))
+                out.append(UInt8((u >> 24) & 0xFF))
+            }
+            appendU32(bCount)
+            appendU32(biCount)
+            appendU32(jsonData.count)
+            if let blocks = r.blocks {
+                for b in blocks {
+                    out.append(UInt8(b & 0xFF))
+                    out.append(UInt8((b >> 8) & 0xFF))
+                }
+            }
+            if let biomes = r.biomes {
+                out.append(contentsOf: biomes)
+            }
+            out.append(jsonData)
+            try? out.write(to: chunkFile(r.worldId, r.dim, r.cx, r.cz), options: .atomic)
+            lock.lock()
+            chunkCache[r.key] = r
+            lock.unlock()
+        }
+        return true
+    }
+
+    public func getPlayer(_ worldId: String) -> [String: Any]? {
+        let f = dir("players").appendingPathComponent("\(worldId).json")
+        guard let data = try? Data(contentsOf: f) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    public func putPlayer(_ worldId: String, _ data: [String: Any]) {
+        let f = dir("players").appendingPathComponent("\(worldId).json")
+        let clean = sanitizeJSON(data)
+        if let jd = try? JSONSerialization.data(withJSONObject: clean) {
+            try? jd.write(to: f, options: .atomic)
+        }
+    }
+
+    public func getAdvancements(_ worldId: String) -> [String]? {
+        let f = dir("adv").appendingPathComponent("\(worldId).json")
+        guard let data = try? Data(contentsOf: f) else { return nil }
+        return try? JSONDecoder().decode([String].self, from: data)
+    }
+
+    public func putAdvancements(_ worldId: String, _ ids: [String]) {
+        let f = dir("adv").appendingPathComponent("\(worldId).json")
+        if let data = try? JSONEncoder().encode(ids) {
+            try? data.write(to: f, options: .atomic)
+        }
+    }
+}
+#endif

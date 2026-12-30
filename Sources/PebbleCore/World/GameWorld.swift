@@ -25,6 +25,7 @@ public typealias BETickFn = (World, BlockEntityData) -> Void
 
 // shared handler registries (filled by systems at module init)
 public var blockTickHandlers: [Int: BlockTickFn] = [:]
+public var pebbleOnBlockEdit: ((Int, Int, Int, Int) -> Void)? = nil
 public var randomTickHandlers: [Int: BlockTickFn] = [:]
 public var neighborHandlers: [Int: NeighborFn] = [:]
 public var beTickHandlers: [String: BETickFn] = [:]
@@ -214,6 +215,9 @@ public final class World {
             updateNeighbors(x, y, z)
             notifyBlock(x, y, z, x, y, z) // self update (rails, wire reshape)
         }
+        if flags & 4 != 0, let cb = pebbleOnBlockEdit {
+            cb(x, y, z, cellV)
+        }
         return old
     }
     private func dirtyNeighbor(_ cx: Int, _ cz: Int, _ y: Int) {
@@ -326,7 +330,7 @@ public final class World {
         dueScratch.removeAll(keepingCapacity: true)
         popDueTicks(&dueScratch)
         let fluidA = Int(B.water), fluidB = Int(B.lava)
-        var fluidBudget = 512
+        var fluidBudget = 128
         for t in dueScratch {
             if t.id == fluidA || t.id == fluidB {
                 if fluidBudget <= 0 {

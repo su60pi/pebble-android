@@ -3,7 +3,73 @@
 // the projection/frustum forms adjusted from GL to Metal conventions.
 
 import Foundation
+#if canImport(simd)
 import simd
+#else
+@inline(__always) public func sin(_ x: Float) -> Float { Float(sin(Double(x))) }
+@inline(__always) public func cos(_ x: Float) -> Float { Float(cos(Double(x))) }
+@inline(__always) public func tan(_ x: Float) -> Float { Float(tan(Double(x))) }
+@inline(__always) public func simd_dot(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(__always) public func simd_dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(__always) public func simd_length_squared(_ a: SIMD3<Double>) -> Double { simd_dot(a, a) }
+@inline(__always) public func simd_length_squared(_ a: SIMD3<Float>) -> Float { simd_dot(a, a) }
+@inline(__always) public func simd_length(_ a: SIMD3<Double>) -> Double { simd_length_squared(a).squareRoot() }
+@inline(__always) public func simd_length(_ a: SIMD3<Float>) -> Float { simd_length_squared(a).squareRoot() }
+@inline(__always) public func simd_distance_squared(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { simd_length_squared(a - b) }
+@inline(__always) public func simd_distance(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { simd_length(a - b) }
+@inline(__always) public func simd_cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3<Double>(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline(__always) public func simd_cross(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+    SIMD3<Float>(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline(__always) public func simd_normalize(_ a: SIMD3<Float>) -> SIMD3<Float> {
+    let l = simd_length(a)
+    return l > 0 ? a / l : SIMD3<Float>(0, 0, 0)
+}
+public struct simd_float4x4 {
+    public var columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+    public init(_ diagonal: Float) {
+        self.columns = (
+            SIMD4<Float>(diagonal, 0, 0, 0),
+            SIMD4<Float>(0, diagonal, 0, 0),
+            SIMD4<Float>(0, 0, diagonal, 0),
+            SIMD4<Float>(0, 0, 0, diagonal)
+        )
+    }
+    public init(columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)) {
+        self.columns = columns
+    }
+    public subscript(_ col: Int) -> SIMD4<Float> {
+        get {
+            switch col {
+            case 0: return columns.0
+            case 1: return columns.1
+            case 2: return columns.2
+            default: return columns.3
+            }
+        }
+        set {
+            switch col {
+            case 0: columns.0 = newValue
+            case 1: columns.1 = newValue
+            case 2: columns.2 = newValue
+            default: columns.3 = newValue
+            }
+        }
+    }
+    public static func * (lhs: simd_float4x4, rhs: simd_float4x4) -> simd_float4x4 {
+        func mulCol(_ c: SIMD4<Float>) -> SIMD4<Float> {
+            lhs.columns.0 * c.x + lhs.columns.1 * c.y + lhs.columns.2 * c.z + lhs.columns.3 * c.w
+        }
+        return simd_float4x4(columns: (mulCol(rhs.columns.0), mulCol(rhs.columns.1), mulCol(rhs.columns.2), mulCol(rhs.columns.3)))
+    }
+    public static func * (lhs: simd_float4x4, rhs: SIMD4<Float>) -> SIMD4<Float> {
+        lhs.columns.0 * rhs.x + lhs.columns.1 * rhs.y + lhs.columns.2 * rhs.z + lhs.columns.3 * rhs.w
+    }
+}
+public let matrix_identity_float4x4 = simd_float4x4(1)
+#endif
 
 // ---- scalars -----------------------------------------------------------------
 @inline(__always) public func clampD(_ x: Double, _ lo: Double, _ hi: Double) -> Double { x < lo ? lo : (x > hi ? hi : x) }

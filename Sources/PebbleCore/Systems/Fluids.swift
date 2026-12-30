@@ -145,14 +145,14 @@ private func fluidTick(_ world: World, _ x: Int, _ y: Int, _ z: Int, _ c: Int) {
         if belowId != 0 && belowId != fluidId { destroyForFluid(world, x, y - 1, z) }
         world.setBlock(x, y - 1, z, Int(cell(UInt16(fluidId), 8 | 1)))
         world.scheduleTick(x, y - 1, z, fluidId, rate)
-        return // water prefers falling; doesn't spread sideways while over a hole
+        if selfLevel != 0 || selfFalling { return } // flowing water falls straight; sources also spill sideways
     }
     if belowId == fluidId {
         // keep feeding downward; sources also spread sideways
         if selfLevel != 0 && !selfFalling { return }
     }
 
-    // 4. spread horizontally (path-seek toward nearest drop within 4)
+    // 4. spread horizontally (path-seek toward nearest drop within 3)
     let spreadLevel = selfFalling ? step : selfLevel + step
     if spreadLevel > maxS { return }
     var dists = [99, 99, 99, 99]
@@ -191,10 +191,10 @@ private func fluidTick(_ world: World, _ x: Int, _ y: Int, _ z: Int, _ c: Int) {
     }
 }
 
-/// distance (1..4) to nearest hole the fluid could fall into; 99 if none
+/// distance (1..3) to nearest hole the fluid could fall into; 99 if none
 private func dropDistance(_ world: World, _ x: Int, _ y: Int, _ z: Int, _ fluidId: Int, _ depth: Int) -> Int {
     if canReplace(world, x, y - 1, z, fluidId) && (world.getBlock(x, y - 1, z) >> 4) != fluidId { return depth }
-    if depth >= 4 { return 99 }
+    if depth >= 3 { return 99 }
     var best = 99
     for d in 0..<4 {
         let nx = x + HDX[d], nz = z + HDZ[d]

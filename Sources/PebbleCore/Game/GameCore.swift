@@ -5,6 +5,34 @@
 
 import Foundation
 
+private let pebbleMainQueueLock = NSLock()
+private var pebbleMainQueueTasks: [() -> Void] = []
+
+public func pebblePumpMainQueue() {
+    while true {
+        pebbleMainQueueLock.lock()
+        if pebbleMainQueueTasks.isEmpty {
+            pebbleMainQueueLock.unlock()
+            return
+        }
+        let batch = pebbleMainQueueTasks
+        pebbleMainQueueTasks.removeAll(keepingCapacity: true)
+        pebbleMainQueueLock.unlock()
+        for task in batch { task() }
+    }
+}
+
+@inline(__always)
+func runOnMain(_ work: @escaping () -> Void) {
+    #if os(Android) || os(Linux)
+    pebbleMainQueueLock.lock()
+    pebbleMainQueueTasks.append(work)
+    pebbleMainQueueLock.unlock()
+    #else
+    DispatchQueue.main.async(execute: work)
+    #endif
+}
+
 // =============================================================================
 // Constants (the frozen baseline)
 // =============================================================================
@@ -36,14 +64,14 @@ public final class LoadProf {
     public let enabled = ProcessInfo.processInfo.environment["PEBBLE_PROF"] != nil
     private var lock = NSLock()
     private var buckets: [String: (count: Int, ms: Double)] = [:]
-    private var lastPrint = CFAbsoluteTimeGetCurrent()
+    private var lastPrint = Date().timeIntervalSinceReferenceDate
 
     @inline(__always)
     public func time<T>(_ name: String, _ body: () -> T) -> T {
         if !enabled { return body() }
-        let t0 = CFAbsoluteTimeGetCurrent()
+        let t0 = Date().timeIntervalSinceReferenceDate
         let r = body()
-        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        let ms = (Date().timeIntervalSinceReferenceDate - t0) * 1000
         lock.lock()
         let b = buckets[name] ?? (0, 0)
         buckets[name] = (b.count + 1, b.ms + ms)
@@ -52,7 +80,7 @@ public final class LoadProf {
     }
     public func tickPrint() {
         guard enabled else { return }
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = Date().timeIntervalSinceReferenceDate
         if now - lastPrint < 2 { return }
         lastPrint = now
         lock.lock()
@@ -335,7 +363,7 @@ public final class GameCore {
     }
     /// queue an advancement next runloop turn (screens may open before tracker updates)
     private func advanceLater(_ id: String) {
-        DispatchQueue.main.async { [weak self] in self?.advance(id) }
+        runOnMain { [weak self] in self?.advance(id) }
     }
 
     public func applySettings() {
@@ -609,7 +637,7 @@ public final class GameCore {
     /// so the next autosave retries instead of silently losing the edits
     private func writeChunkBatch(_ records: [ChunkRecord]) {
         if db.putChunks(records) { return }
-        DispatchQueue.main.async { [weak self] in
+        runOnMain { [weak self] in
             guard let self else { return }
             print("[saves] chunk batch failed — re-marking \(records.count) chunks dirty for retry")
             for r in records {
@@ -705,7 +733,7 @@ public final class GameCore {
                 entitySpecs = savedRec != nil ? nil : out.entities
             }
             let savedFinal = savedRec
-            DispatchQueue.main.async {
+            runOnMain {
                 guard let self else { return }
                 self.genInFlight.remove(flight)
                 guard self.inWorld, self.worlds[d] === w, w.chunks[key] == nil else { return }
@@ -957,11 +985,11 @@ public final class GameCore {
                 ready.append((key, c, (c.cx - pcx) * (c.cx - pcx) + (c.cz - pcz) * (c.cz - pcz)))
             }
             ready.sort { $0.d < $1.d }
-            let t0 = CFAbsoluteTimeGetCurrent()
+            let t0 = Date().timeIntervalSinceReferenceDate
             for r in ready {
                 q.remove(r.key)
                 lightChunk(w, r.c)
-                if (CFAbsoluteTimeGetCurrent() - t0) * 1000 > LIGHT_BUDGET_MS { break }
+                if (Date().timeIntervalSinceReferenceDate - t0) * 1000 > LIGHT_BUDGET_MS { break }
             }
         }
         // self-heal: any chunk that slipped through the queue gets re-queued
@@ -1165,7 +1193,7 @@ public final class GameCore {
         let minY = w.info.minY
         meshQueue.async { [weak self] in
             let mesh = LoadProf.shared.time("mesh") { buildSectionMesh(snap) }
-            DispatchQueue.main.async {
+            runOnMain {
                 guard let self else { return }
                 self.meshJobs.removeValue(forKey: jobKey)
                 guard self.inWorld, self.worlds[d] === w else { return }
@@ -1254,6 +1282,41 @@ public final class GameCore {
                 dirtySections[dest]!.insert(SectionPos(cx: c.cx, sy: s, cz: c.cz))
             }
         }
+    }
+
+    /// Safe dimension teleport for Android `/dim` command (uses real Nether/End platforms)
+    public func androidTravelToDimension(_ dest: Dim) {
+        if dim == dest || traveling { return }
+        traveling = true
+        defer { traveling = false }
+        let p = player!
+        let destW = worlds[dest]!
+        if dest == .nether {
+            let scale = DIMS[dim.rawValue].coordScale / DIMS[dest.rawValue].coordScale
+            let tx = p.x * scale, tz = p.z * scale
+            ensureChunksLoaded(destW, floorDiv(ifloor(tx), 16), floorDiv(ifloor(tz), 16), 1)
+            let (px, py, pz) = findOrCreatePortal(destW, tx, 64, tz)
+            moveToDimension(.nether)
+            p.setPos(px, py, pz)
+        } else if dest == .end {
+            ensureChunksLoaded(destW, floorDiv(100, 16), 0, 1)
+            let (px, py, pz) = buildEndSpawnPlatform(destW)
+            moveToDimension(.end)
+            p.setPos(px, py, pz)
+            if !(worldRec?.dragonKilled ?? false) && !dragonSpawned {
+                ensureChunksLoaded(destW, 0, 0, 2)
+                let dragon = spawnMob(destW, "ender_dragon", 0.5, 90, 0.5, nil) as? EnderDragon
+                if let dragon { armDragon(dragon) }
+                dragonSpawned = true
+            }
+        } else {
+            ensureChunksLoaded(destW, floorDiv(Int(destW.spawnX), 16), floorDiv(Int(destW.spawnZ), 16), 1)
+            moveToDimension(.overworld)
+            p.setPos(destW.spawnX + 0.5, Double(destW.surfaceY(Int(destW.spawnX), Int(destW.spawnZ))), destW.spawnZ + 0.5)
+        }
+        p.vx = 0; p.vy = 0; p.vz = 0
+        p.portalCooldown = 100
+        p.insidePortalKind = nil
     }
 
     private func travelNetherPortal() {

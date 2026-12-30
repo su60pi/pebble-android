@@ -899,20 +899,22 @@ public final class Bat: Mob {
             data.hanging = false
             // erratic flight
             if age % 4 == 0 {
-                vx += (rng.nextFloat() - 0.5) * 0.12
-                vy += (rng.nextFloat() - 0.5) * 0.1
-                vz += (rng.nextFloat() - 0.5) * 0.12
+                vx += (rng.nextFloat() - 0.5) * 0.16
+                vy += (rng.nextFloat() - 0.42) * 0.14
+                vz += (rng.nextFloat() - 0.5) * 0.16
             }
-            vy -= 0.005
+            let below = world.getBlock(ifloor(x), ifloor(y - 2), ifloor(z)) >> 4
+            if below != 0 { vy += 0.03 } // lift off ground so bats actually fly in the sky!
+            else if y > 130 { vy -= 0.02 }
             move(vx, vy, vz)
-            vx *= 0.9; vy *= 0.9; vz *= 0.9
+            vx *= 0.92; vy *= 0.9; vz *= 0.9
             // only steer toward real motion — assigning yaw from near-zero
             // noise velocity every tick made bats spin like tops
             if vx * vx + vz * vz > 0.0004 {
                 let target = detAtan2(-vx, vz)
                 yaw += clampD(wrapAngle(target - yaw), -0.5, 0.5)
             }
-            if above != 0 && rng.nextFloat() < 0.01 { hanging = true }
+            if above != 0 && rng.nextFloat() < 0.006 { hanging = true }
             // despawn far
             if !persistent && age > 600 && rng.nextFloat() < 0.005 { remove() }
         }

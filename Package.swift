@@ -7,11 +7,23 @@ import PackageDescription
 let package = Package(
     name: "Pebble",
     platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "PebbleAndroid", type: .dynamic, targets: ["PebbleAndroid"]),
+    ],
     targets: [
         // the engine: headless-testable, no AppKit dependencies
         .target(
             name: "PebbleCore",
             path: "Sources/PebbleCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+            ]
+        ),
+        // Android JNI bridge exposing PebbleCore as libPebbleAndroid.so
+        .target(
+            name: "PebbleAndroid",
+            dependencies: ["PebbleCore"],
+            path: "Sources/PebbleAndroid",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ]

@@ -64,9 +64,18 @@ public let DEFAULT_KEYBINDS: [String: String] = [
 
 public func defaultSettings() -> Settings { Settings() }
 
+private var pebbleCustomSupportDir: URL? = nil
+public func pebbleSetSupportDir(_ path: String) {
+    let url = URL(fileURLWithPath: path, isDirectory: true)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    pebbleCustomSupportDir = url
+}
+
 /// ~/Library/Application Support/Pebble — created on first touch
 public func vcSupportDir() -> URL {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    if let custom = pebbleCustomSupportDir { return custom }
+    let urls = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+    let base = urls.first ?? FileManager.default.temporaryDirectory
     let dir = base.appendingPathComponent("Pebble", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
